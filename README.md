@@ -14,6 +14,8 @@ To avoid ambiguity between GPU memory capacity and decode memory bandwidth, Kill
 
 ## Architecture
 
+![KillKV: End-to-End Query-Aware KV-Cache Compression Pipeline](assets/01_end_to_end_pipeline.jpg)
+
 ```mermaid
 flowchart LR
     A["Prefill Keys & Values (L tokens)"] --> B["WHT-128 Orthogonal Rotation"]
@@ -28,12 +30,22 @@ flowchart LR
 ```
 
 ### Core Components
+
 1. **WHT-128 Rotated 2-Bit Key-Sketch**: applies an orthogonal Walsh–Hadamard Transform before symmetric 2-bit quantization (`16` keys packed per `UInt32`), spreading key outliers so 2-bit dot products stay accurate at **half the metadata footprint** of FP16 `min/max` page bounds (`6.25%` vs `12.5%` at `P=8`).
+
+   ![KillKV — WHT-128 Rotated 2-Bit Key-Sketch & Bit-Packing](assets/02_wht_2bit_key_sketch.jpg)
+
 2. **5-Parameter Importance Score (`R2`)**: a compact weighted combination of standard attention signals selected via evolutionary search + GPU Nelder/Cross-Entropy tuning on a 174-token calibration passage (`Qwen2.5-0.5B`) and transferred untouched to `3B` and `7B`:
    ```python
    score = p0 * attn_sum * (1.0 + p1 * v_norm) + p2 * (attn_win4 / (1.0 + p3 * age_norm)) + p4 * k_norm
    ```
+
+   ![KillKV — Symbolically Discovered 5-Parameter Scoring (R2)](assets/03_r2_scoring_formula.jpg)
+
 3. **Cross-Layer Page Consensus + Causal `+1/+2` Page Boost (`P=8`)**: aggregates 2-bit query relevance across layers (with sink-masked softmax) and boosts the `+1/+2` pages immediately following a high-scoring entity page so multi-token factual spans are not split across page boundaries.
+
+   ![KillKV — Cross-Layer Page Consensus & Causal +1/+2 Page Boost](assets/04_consensus_causal_boost.jpg)
+
 4. **Mojo 1.3 CUDA Bit-Packed Kernel**: standalone GPU microbenchmark implementing true `UInt32` 2-bit packing and fused paged scoring (`kernels/killkv_2bit_paged.mojo`).
 
 ---
@@ -80,6 +92,8 @@ The key ablation is **KillKV V1 (no WHT) vs. KillKV V2 (with WHT-128)** at the e
 | **KillKV `R2` (5-param static)** | **`36.724`** | **`0.3689`** | **`70.0%`** |
 
 ### 4. Standalone Mojo 1.3 CUDA Kernel Microbenchmark (`kernels/killkv_2bit_paged.mojo`, RTX 5070 Ti)
+
+![KillKV — Native Mojo 1.3 CUDA Kernel & Verified Benchmarks](assets/05_mojo_kernel_benchmarks.jpg)
 
 Llama-3-8B / Qwen2.5-7B geometry (`32` layers × `8` KV-heads × `D = 128`, `15%` active FP16 KV + `6.6%` bit-packed 2-bit K-Sketch = **`21.6%` total = `4.62×`**, or `16.6%` = **`6.0×`** at `10%` active KV):
 
